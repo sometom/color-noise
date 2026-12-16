@@ -1,0 +1,6 @@
+{
+  "name": "SpectralShade",
+  "description": "Zero-dependency, battery-friendly real-time colored noise synthesizer controlled from a lock-screen notification with alpha tuning (-3 to +3) and 1.5x loudness boost.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
