@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
 class NoiseForegroundService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "spectralshade_playback"
+        const val CHANNEL_ID = "spectralshade_playback_v2"
         const val NOTIFICATION_ID = 1001
 
         const val ACTION_START = "com.example.action.START"
@@ -73,7 +73,7 @@ class NoiseForegroundService : Service() {
     private lateinit var player: HybridNoisePlayer
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var currentAlpha = 1.0f
+    private var currentAlpha = 2.0f
     private var isPlaying = false
     private var isStaticLoop = false
     private var isBoostActive = true
@@ -84,7 +84,7 @@ class NoiseForegroundService : Service() {
         super.onCreate()
         notificationManager = getSystemService(NotificationManager::class.java)
         createNotificationChannel()
-        currentAlpha = 1.0f
+        currentAlpha = 2.0f
 
         player = HybridNoisePlayer { playing, staticLoop, boost ->
             if (!isKilling) {
@@ -225,7 +225,7 @@ class NoiseForegroundService : Service() {
         val colorLabel = SpectralNoiseEngine.describeAlpha(currentAlpha)
         val titleText = "α = $formattedAlpha • $colorLabel"
         val modeText = when {
-            !isPlaying -> "Paused • Tap notification to Play"
+            !isPlaying -> "Paused • Tap here to Play"
             isStaticLoop -> "Playing • 1.5x Boost • 20s Loop (Tap to Pause)"
             else -> "Playing • 1.5x Boost • Live Stream (Tap to Pause)"
         }
@@ -244,8 +244,8 @@ class NoiseForegroundService : Service() {
             setTextViewText(R.id.exp_status, modeText)
             setOnClickPendingIntent(R.id.exp_header_area, togglePlayIntent)
             setOnClickPendingIntent(R.id.exp_btn_kill, serviceActionPendingIntent(ACTION_KILL, 203))
-            setOnClickPendingIntent(R.id.exp_btn_minus, stepPendingIntent(-0.25f, 200))
-            setOnClickPendingIntent(R.id.exp_btn_plus, stepPendingIntent(+0.25f, 201))
+            setOnClickPendingIntent(R.id.exp_btn_minus, stepPendingIntent(-0.5f, 200))
+            setOnClickPendingIntent(R.id.exp_btn_plus, stepPendingIntent(+0.5f, 201))
 
             // Highlight active segment among the 13 (-3.0 to +3.0 in 0.5 increments)
             val activeIndex = (((currentAlpha - SpectralNoiseEngine.MIN_ALPHA) / 0.5f).roundToInt())
@@ -281,11 +281,10 @@ class NoiseForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setCategory(Notification.CATEGORY_SERVICE)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
             .setStyle(Notification.DecoratedCustomViewStyle())
             .setCustomContentView(compact)
             .setCustomBigContentView(expanded)
-            .setContentIntent(togglePlayIntent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -331,10 +330,11 @@ class NoiseForegroundService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            notificationManager.deleteNotificationChannel("spectralshade_playback")
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 getString(R.string.notif_channel_name),
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = getString(R.string.notif_channel_desc)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC

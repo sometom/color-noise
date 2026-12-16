@@ -11,11 +11,18 @@
         android:id="@+id/compact_header_area"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
         android:layout_weight="1"
-        android:minHeight="48dp"
+        android:background="@drawable/bg_notif_tap"
+        android:clickable="true"
+        android:focusable="true"
         android:gravity="center_vertical"
+        android:minHeight="48dp"
         android:orientation="vertical"
-        android:paddingEnd="8dp">
+        android:paddingStart="10dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="4dp">
 
         <TextView
             android:id="@+id/compact_alpha_title"
@@ -23,7 +30,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="α = +1.00 • Pink"
+            android:text="α = +2.00 • Brown"
             android:textAppearance="@android:style/TextAppearance.Material.Notification.Title"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -34,7 +41,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Paused • Tap notification to Play"
+            android:text="Paused • Tap here to Play"
             android:textAppearance="@android:style/TextAppearance.Material.Notification.Info"
             android:textSize="12sp" />
     </LinearLayout>

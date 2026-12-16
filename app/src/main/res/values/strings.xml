@@ -2,8 +2,8 @@
     <string name="app_name">SpectralShade</string>
     <string name="notif_channel_name">Colored Noise Playback</string>
     <string name="notif_channel_desc">Persistent controls for real-time 1/f^alpha colored noise synthesis</string>
-    <string name="notif_btn_minus">-0.25</string>
-    <string name="notif_btn_plus">+0.25</string>
+    <string name="notif_btn_minus">-0.5</string>
+    <string name="notif_btn_plus">+0.5</string>
     <string name="notif_cd_close">Stop and close SpectralShade</string>
     <string name="permission_title">Notification Access Needed</string>
     <string name="permission_body">SpectralShade runs entirely inside a lock-screen notification. Grant notification permission to start.</string>

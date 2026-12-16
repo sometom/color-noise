@@ -36,7 +36,7 @@ class HybridNoisePlayer(
 
     private val playing = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
-    private val targetAlpha = AtomicReference(1.0f)
+    private val targetAlpha = AtomicReference(2.0f)
     private var generationId = 0L
 
     private var streamTrack: AudioTrack? = null
@@ -116,8 +116,8 @@ class HybridNoisePlayer(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(SpectralNoiseEngine.HOP_SIZE * 2)
 
-        // 4 hops (~340 ms) streaming buffer balances snappy tuning with low CPU wakeups
-        val streamBufBytes = maxOf(minBufBytes, SpectralNoiseEngine.HOP_SIZE * 4 * 2)
+        // 2 hops (~680 ms) streaming buffer balances snappy tuning with low CPU wakeups
+        val streamBufBytes = maxOf(minBufBytes, SpectralNoiseEngine.HOP_SIZE * 2 * 2)
         val track = buildAudioTrack(
             mode = AudioTrack.MODE_STREAM,
             bufferSizeBytes = streamBufBytes
@@ -245,7 +245,7 @@ class HybridNoisePlayer(
             .setBufferSizeInBytes(bufferSizeBytes)
             .setTransferMode(mode)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && mode == AudioTrack.MODE_STREAM) {
             builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
         }
 
