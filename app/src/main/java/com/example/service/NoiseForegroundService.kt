@@ -14,7 +14,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.widget.RemoteViews
-import com.example.MainActivity
 import com.example.R
 import com.example.audio.HybridNoisePlayer
 import com.example.dsp.SpectralNoiseEngine
@@ -40,9 +39,6 @@ class NoiseForegroundService : Service() {
         const val EXTRA_ALPHA = "extra_alpha"
         const val EXTRA_DELTA = "extra_delta"
         const val EXTRA_PLAYING = "extra_playing"
-
-        private const val PREFS_NAME = "spectralshade_prefs"
-        private const val KEY_ALPHA = "last_alpha"
 
         private val SEGMENT_IDS = intArrayOf(
             R.id.seg_0, R.id.seg_1, R.id.seg_2, R.id.seg_3,
@@ -71,11 +67,6 @@ class NoiseForegroundService : Service() {
 
         fun killIntent(context: Context): Intent =
             Intent(context, NoiseForegroundService::class.java).apply { action = ACTION_KILL }
-
-        fun loadSavedAlpha(context: Context): Float {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return SpectralNoiseEngine.clampAlpha(prefs.getFloat(KEY_ALPHA, 1.0f))
-        }
     }
 
     private lateinit var notificationManager: NotificationManager
@@ -93,7 +84,7 @@ class NoiseForegroundService : Service() {
         super.onCreate()
         notificationManager = getSystemService(NotificationManager::class.java)
         createNotificationChannel()
-        currentAlpha = loadSavedAlpha(this)
+        currentAlpha = 1.0f
 
         player = HybridNoisePlayer { playing, staticLoop, boost ->
             if (!isKilling) {
@@ -115,13 +106,13 @@ class NoiseForegroundService : Service() {
 
             ACTION_SET_ALPHA -> {
                 val target = intent.getFloatExtra(EXTRA_ALPHA, currentAlpha)
-                updateAlpha(target, resumeIfPaused = true)
+                updateAlpha(target, resumeIfPaused = false)
             }
 
             ACTION_STEP_ALPHA -> {
                 val delta = intent.getFloatExtra(EXTRA_DELTA, 0f)
                 val stepped = ((currentAlpha + delta) * 100f).roundToInt() / 100f
-                updateAlpha(stepped, resumeIfPaused = true)
+                updateAlpha(stepped, resumeIfPaused = false)
             }
 
             ACTION_TOGGLE_PLAY -> {
@@ -137,8 +128,10 @@ class NoiseForegroundService : Service() {
             }
 
             else -> {
-                isPlaying = true
-                player.startOrUpdate(currentAlpha, shouldPlay = true)
+                // Start paused on initial launch; preserve state if already running
+                if (!foregroundStarted) {
+                    isPlaying = false
+                }
                 ensureForegroundOrUpdate()
                 broadcastState()
             }
@@ -157,15 +150,13 @@ class NoiseForegroundService : Service() {
     private fun updateAlpha(alpha: Float, resumeIfPaused: Boolean) {
         val clamped = SpectralNoiseEngine.clampAlpha(alpha)
         currentAlpha = clamped
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putFloat(KEY_ALPHA, clamped)
-            .apply()
 
         if (resumeIfPaused) {
             isPlaying = true
         }
-        player.startOrUpdate(clamped, shouldPlay = isPlaying)
+        if (isPlaying) {
+            player.startOrUpdate(clamped, shouldPlay = true)
+        }
         ensureForegroundOrUpdate()
         broadcastState()
     }
@@ -234,35 +225,27 @@ class NoiseForegroundService : Service() {
         val colorLabel = SpectralNoiseEngine.describeAlpha(currentAlpha)
         val titleText = "α = $formattedAlpha • $colorLabel"
         val modeText = when {
-            !isPlaying -> "Paused • Tap Play to resume"
-            isStaticLoop -> "1.5x Boost • 20s DSP Loop (Idle CPU)"
-            else -> "1.5x Boost • Live Stream"
+            !isPlaying -> "Paused • Tap notification to Play"
+            isStaticLoop -> "Playing • 1.5x Boost • 20s Loop (Tap to Pause)"
+            else -> "Playing • 1.5x Boost • Live Stream (Tap to Pause)"
         }
+
+        val togglePlayIntent = serviceActionPendingIntent(ACTION_TOGGLE_PLAY, 202)
 
         val compact = RemoteViews(packageName, R.layout.notification_compact).apply {
             setTextViewText(R.id.compact_alpha_title, titleText)
             setTextViewText(R.id.compact_status, modeText)
-            setImageViewResource(
-                R.id.compact_btn_play_pause,
-                if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow
-            )
-            setOnClickPendingIntent(R.id.compact_btn_play_pause, serviceActionPendingIntent(ACTION_TOGGLE_PLAY, 202))
             setOnClickPendingIntent(R.id.compact_btn_kill, serviceActionPendingIntent(ACTION_KILL, 203))
-            setOnClickPendingIntent(R.id.compact_header_area, openSliderPendingIntent())
+            setOnClickPendingIntent(R.id.compact_header_area, togglePlayIntent)
         }
 
         val expanded = RemoteViews(packageName, R.layout.notification_expanded).apply {
             setTextViewText(R.id.exp_alpha_title, titleText)
-            setTextViewText(R.id.exp_status, "$modeText • Tap header for 0.01 slider")
-            setTextViewText(
-                R.id.exp_btn_play_pause,
-                getString(if (isPlaying) R.string.notif_btn_pause else R.string.notif_btn_play)
-            )
-            setOnClickPendingIntent(R.id.exp_header_area, openSliderPendingIntent())
+            setTextViewText(R.id.exp_status, modeText)
+            setOnClickPendingIntent(R.id.exp_header_area, togglePlayIntent)
             setOnClickPendingIntent(R.id.exp_btn_kill, serviceActionPendingIntent(ACTION_KILL, 203))
             setOnClickPendingIntent(R.id.exp_btn_minus, stepPendingIntent(-0.25f, 200))
             setOnClickPendingIntent(R.id.exp_btn_plus, stepPendingIntent(+0.25f, 201))
-            setOnClickPendingIntent(R.id.exp_btn_play_pause, serviceActionPendingIntent(ACTION_TOGGLE_PLAY, 202))
 
             // Highlight active segment among the 13 (-3.0 to +3.0 in 0.5 increments)
             val activeIndex = (((currentAlpha - SpectralNoiseEngine.MIN_ALPHA) / 0.5f).roundToInt())
@@ -302,7 +285,7 @@ class NoiseForegroundService : Service() {
             .setStyle(Notification.DecoratedCustomViewStyle())
             .setCustomContentView(compact)
             .setCustomBigContentView(expanded)
-            .setContentIntent(openSliderPendingIntent())
+            .setContentIntent(togglePlayIntent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -341,19 +324,6 @@ class NoiseForegroundService : Service() {
         return PendingIntent.getService(
             this,
             requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun openSliderPendingIntent(): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            putExtra(MainActivity.EXTRA_OPEN_SLIDER, true)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        return PendingIntent.getActivity(
-            this,
-            204,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

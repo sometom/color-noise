@@ -12,20 +12,27 @@ import kotlin.math.tanh
  * Pure-Kotlin, zero-dependency spectral colored noise synthesizer.
  *
  * Synthesizes stochastic signals with power spectral density S(f) proportional to 1 / f^alpha
- * across alpha in [-3.0, +3.0] using a radix-2 Cooley-Tukey FFT and 50% Hann-windowed
- * Overlap-Add (OLA).
+ * across alpha in [-3.0, +3.0].
+ *
+ * - Streaming mode uses 50% Overlap-Add with a power-complementary Sine (Root-Hann) window
+ *   (sin^2 + cos^2 = 1) so uncorrelated frames have strictly constant RMS with zero flutter.
+ * - Static 20-second loop mode synthesizes a single continuous 524,288-point (2^19) IFFT
+ *   sliced to 480,000 samples (20.000s at 24 kHz) with a single sine/cosine wrap-around blend,
+ *   eliminating all internal block boundaries and short-interval correlations.
  */
 class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
 
     companion object {
         const val SAMPLE_RATE = 24_000
         const val FFT_SIZE = 4096
-        const val HOP_SIZE = FFT_SIZE / 2 // 2048 samples (~85.3 ms per frame)
+        const val HOP_SIZE = FFT_SIZE / 2 // 2048 samples (~85.3 ms per streaming hop)
         const val HALF_FFT = FFT_SIZE / 2
 
-        // 240 hops * 2048 = 491,520 samples = 20.48 seconds at 24 kHz mono (~960 KB PCM)
-        const val STATIC_HOPS = 240
-        const val STATIC_SAMPLE_COUNT = STATIC_HOPS * HOP_SIZE
+        // Exact 20.000 seconds at 24 kHz mono = 480,000 samples (960,000 bytes PCM-16, < 1 MiB)
+        const val STATIC_SAMPLE_COUNT = 480_000
+        private const val STATIC_FFT_SIZE = 1 shl 19 // 524,288-point continuous IFFT
+        private const val STATIC_HALF_FFT = STATIC_FFT_SIZE / 2
+        private const val STATIC_CROSSFADE_SAMPLES = 4096 // ~170 ms seamless loop splice
 
         const val MIN_ALPHA = -3.0f
         const val MAX_ALPHA = 3.0f
@@ -49,24 +56,23 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
         }
     }
 
-    // Precomputed twiddle factors and bit-reversal table for fast zero-allocation radix-2 IFFT
+    // Streaming radix-2 IFFT tables (N = 4096)
     private val bitRev = IntArray(FFT_SIZE)
     private val cosTable = FloatArray(HALF_FFT)
     private val sinTable = FloatArray(HALF_FFT)
-    private val hannWindow = FloatArray(FFT_SIZE)
+    // Power-complementary Sine (Root-Hann) window: w[n]^2 + w[n + N/2]^2 == 1.0 everywhere
+    private val sineWindow = FloatArray(FFT_SIZE)
 
-    // Precomputed frequency array for bins [0..HALF_FFT]
     private val binFreqs = DoubleArray(HALF_FFT + 1)
     private val weights = FloatArray(HALF_FFT + 1)
     private var cachedAlpha = Float.NaN
-    private var cachedRmsScale = 1f
 
     // Reusable scratch buffers for zero-GC streaming
     private val real = FloatArray(FFT_SIZE)
     private val imag = FloatArray(FFT_SIZE)
     private val olaTail = FloatArray(HOP_SIZE)
 
-    // Fast XorShift64* PRNG state
+    // SplitMix64 PRNG state (passes BigCrush, zero bit-correlation)
     private var rngState: Long = if (seed != 0L) seed else 0x5E3779B97F4A7C15L
 
     init {
@@ -89,7 +95,7 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
         }
 
         for (i in 0 until FFT_SIZE) {
-            hannWindow[i] = (0.5 * (1.0 - cos(twoPiOverN * i))).toFloat()
+            sineWindow[i] = sin(PI * (i + 0.5) / FFT_SIZE).toFloat()
         }
 
         val binHz = SAMPLE_RATE.toDouble() / FFT_SIZE
@@ -104,42 +110,86 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
 
     /**
      * Synthesizes [HOP_SIZE] (2048) continuous PCM-16 samples in streaming Overlap-Add mode.
-     * Changing [alpha] mid-stream crossfades naturally over one hop with zero clicks.
+     * Uses a power-complementary Sine window so adjacent uncorrelated frames sum to constant power.
      */
     fun renderStreamingHop(alpha: Float, outPcm: ShortArray, offset: Int = 0) {
-        updateSpectralWeights(clampAlpha(alpha))
+        updateStreamingWeights(clampAlpha(alpha))
         synthesizeFrameIntoReal()
 
         for (i in 0 until HOP_SIZE) {
-            val windowedHead = real[i] * hannWindow[i]
+            val windowedHead = real[i] * sineWindow[i]
             val sample = softLimit(olaTail[i] + windowedHead)
             outPcm[offset + i] = floatToPcm16(sample)
-            olaTail[i] = real[i + HOP_SIZE] * hannWindow[i + HOP_SIZE]
+            olaTail[i] = real[i + HOP_SIZE] * sineWindow[i + HOP_SIZE]
         }
     }
 
     /**
-     * Synthesizes a 20.48-second (491,520 samples, ~960 KB) seamless circular Overlap-Add PCM-16 buffer.
-     * Wrapping modulo [STATIC_SAMPLE_COUNT] ensures sample[last] transitions into sample[0] seamlessly.
+     * Synthesizes a 20.000-second (480,000 samples, ~937.5 KB) continuous stochastic noise buffer
+     * using a single 524,288-point (2^19) IFFT with a single power-complementary loop splice.
+     * Contains zero internal frame boundaries or short-interval repetitions.
      */
     fun generateSeamlessStaticPcm20s(alpha: Float): ShortArray {
-        updateSpectralWeights(clampAlpha(alpha))
-        val accum = FloatArray(STATIC_SAMPLE_COUNT)
+        val a = clampAlpha(alpha)
+        val n = STATIC_FFT_SIZE
+        val halfN = STATIC_HALF_FFT
 
-        var hopStart = 0
-        for (h in 0 until STATIC_HOPS) {
-            synthesizeFrameIntoReal()
-            for (i in 0 until FFT_SIZE) {
-                var idx = hopStart + i
-                if (idx >= STATIC_SAMPLE_COUNT) idx -= STATIC_SAMPLE_COUNT
-                accum[idx] += real[i] * hannWindow[i]
-            }
-            hopStart += HOP_SIZE
+        val re = FloatArray(n)
+        val im = FloatArray(n)
+
+        val binHz = SAMPLE_RATE.toDouble() / n
+        val halfAlpha = a.toDouble() * 0.5
+        val fMinSq = SUBSONIC_CUTOFF_HZ * SUBSONIC_CUTOFF_HZ
+
+        // First pass: compute exact spectral weights & Parseval total power
+        val staticWeights = FloatArray(halfN + 1)
+        var powerSum = 0.0
+        for (k in 1..halfN) {
+            val f = k * binHz
+            val fSq = f * f
+            val hp = fSq / (fSq + fMinSq)
+            val slope = (f / REF_FREQ_HZ).pow(-halfAlpha)
+            val mag = hp * slope
+            staticWeights[k] = mag.toFloat()
+            powerSum += if (k == halfN) mag * mag else 2.0 * mag * mag
         }
 
+        val rawStdPerSample = sqrt(powerSum / n)
+        val scale = if (rawStdPerSample > 1e-12) (TARGET_RMS / rawStdPerSample).toFloat() else 1f
+
+        // Fill Hermitian-symmetric complex Gaussian spectrum
+        re[0] = 0f
+        im[0] = 0f
+        var k = 1
+        while (k < halfN) {
+            val w = staticWeights[k] * scale
+            val g = nextGaussianPair()
+            val xRe = g.first * w
+            val xIm = g.second * w
+            re[k] = xRe
+            im[k] = xIm
+            re[n - k] = xRe
+            im[n - k] = -xIm
+            k++
+        }
+        val nyq = nextGaussianPair().first * (staticWeights[halfN] * scale)
+        re[halfN] = nyq
+        im[halfN] = 0f
+
+        inverseFftLargeInPlace(re, im, n)
+
+        // Slice exact 20.000s (480,000 samples) and blend tail [480_000..484_096) into head [0..4096)
+        // using power-complementary sin/cos weights so RMS and continuity remain exact at the 20s seam.
         val pcm = ShortArray(STATIC_SAMPLE_COUNT)
-        for (i in 0 until STATIC_SAMPLE_COUNT) {
-            pcm[i] = floatToPcm16(softLimit(accum[i]))
+        for (i in 0 until STATIC_CROSSFADE_SAMPLES) {
+            val theta = (PI * (i + 0.5)) / (2.0 * STATIC_CROSSFADE_SAMPLES)
+            val fadeIn = sin(theta).toFloat()
+            val fadeOut = cos(theta).toFloat()
+            val blended = re[i] * fadeIn + re[STATIC_SAMPLE_COUNT + i] * fadeOut
+            pcm[i] = floatToPcm16(softLimit(blended))
+        }
+        for (i in STATIC_CROSSFADE_SAMPLES until STATIC_SAMPLE_COUNT) {
+            pcm[i] = floatToPcm16(softLimit(re[i]))
         }
         return pcm
     }
@@ -148,11 +198,11 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
      * Exposes computed magnitude weights for unit tests verifying S(f) ~ 1 / f^alpha.
      */
     internal fun computeWeightsForTest(alpha: Float): FloatArray {
-        updateSpectralWeights(clampAlpha(alpha))
+        updateStreamingWeights(clampAlpha(alpha))
         return weights.copyOf()
     }
 
-    private fun updateSpectralWeights(alpha: Float) {
+    private fun updateStreamingWeights(alpha: Float) {
         if (alpha == cachedAlpha) return
         cachedAlpha = alpha
 
@@ -164,24 +214,16 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
         for (k in 1..HALF_FFT) {
             val f = binFreqs[k]
             val fSq = f * f
-            // 2nd-order Butterworth sub-sonic high-pass prevents DC/infrasonic blowup at alpha=+3
             val hp = fSq / (fSq + fMinSq)
             val slope = (f / REF_FREQ_HZ).pow(-halfAlpha)
             val mag = hp * slope
             weights[k] = mag.toFloat()
-            // Each interior bin contributes 2 * mag^2 (positive + negative freq); Nyquist contributes mag^2
             powerSum += if (k == HALF_FFT) mag * mag else 2.0 * mag * mag
         }
 
-        // For Hann window with 50% overlap, E[sum w^2] = 0.75 across every sample => scale for TARGET_RMS
-        val hannGainCorrection = 1.0 / sqrt(0.75)
+        // Sine window with 50% overlap satisfies w[n]^2 + w[n + N/2]^2 == 1.0 identically (gain = 1.0)
         val rawStdPerSample = sqrt(powerSum / FFT_SIZE)
-        val scale = if (rawStdPerSample > 1e-12) {
-            (TARGET_RMS * hannGainCorrection / rawStdPerSample).toFloat()
-        } else {
-            1f
-        }
-        cachedRmsScale = scale
+        val scale = if (rawStdPerSample > 1e-12) (TARGET_RMS / rawStdPerSample).toFloat() else 1f
 
         for (k in 1..HALF_FFT) {
             weights[k] *= scale
@@ -192,7 +234,6 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
         real[0] = 0f
         imag[0] = 0f
 
-        // Complex Gaussian white spectrum shaped by weights[k] with Hermitian symmetry
         var k = 1
         while (k < HALF_FFT) {
             val g1 = nextGaussianPair()
@@ -205,24 +246,14 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
             k++
         }
 
-        // Nyquist bin is purely real
         val nyq = nextGaussianPair().first * weights[HALF_FFT]
         real[HALF_FFT] = nyq
         imag[HALF_FFT] = 0f
 
-        inverseFftInPlace()
+        inverseFftSmallInPlace()
     }
 
-    /**
-     * In-place radix-2 inverse FFT scaled by 1 / sqrt(N) -> actually 1 / N?
-     *Wait: our Parseval powerSum used E[|X_k|^2] = 2 * mag^2 per complex Gaussian pair (E[g_re^2 + g_im^2] = 2)!
-     * With IFFT x[n] = (1/N) sum X[k] e^{+j 2pi kn / N}, E[x[n]^2] = (1/N^2) sum E[|X[k]|^2].
-     * So we divide by FFT_SIZE (standard IFFT) and multiply weights by sqrt(FFT_SIZE) — OR divide by sqrt(FFT_SIZE) here!
-     * Dividing by FFT_SIZE/sqrt(FFT_SIZE) = sqrt(FFT_SIZE) during inverseFftInPlace matches rawStdPerSample = sqrt(powerSum / FFT_SIZE)
-     * when E[g_re^2] = 1 (so E[|g|^2] = 2 => variance factor sqrt(2) absorbed!).
-     */
-    private fun inverseFftInPlace() {
-        // Bit-reversal permutation
+    private fun inverseFftSmallInPlace() {
         for (i in 0 until FFT_SIZE) {
             val j = bitRev[i]
             if (i < j) {
@@ -245,7 +276,7 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
                     val evenIdx = i + j
                     val oddIdx = evenIdx + halfSize
                     val c = cosTable[tableIdx]
-                    val s = sinTable[tableIdx] // +sin for IFFT (+j 2pi kn / N)
+                    val s = sinTable[tableIdx]
 
                     val oRe = real[oddIdx]
                     val oIm = imag[oddIdx]
@@ -264,26 +295,74 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
             halfSize = halfSize shl 1
         }
 
-        // Scale by 1 / (sqrt(FFT_SIZE) * sqrt(2)) so E[x^2] = (1/N) * sum(weights^2)
-        //Wait: E[g_re^2] = 1, E[g_im^2] = 1 -> E[|X_k|^2] = 2 * w_k^2.
-        // In unnormalized IFFT sum: E[|sum|^2] = sum_{k=1}^{N/2-1} 2 * (2 * w_k^2) + w_{N/2}^2?
-        // Careful! X[k] and X[N-k] are conjugates, so X[k]e^{iθ} + X[N-k]e^{-iθ} = 2 Re(X[k] e^{iθ}) = 2(a cosθ - b sinθ).
-        // E[(2(a cosθ - b sinθ))^2] = 4 (cos^2 + sin^2) w_k^2 = 4 w_k^2!
-        // Summing over k=1..N/2-1 gives sum 4 w_k^2 = 2 * powerSum (since powerSum summed 2 w_k^2)!
-        // Dividing by sqrt(2 * FFT_SIZE) gives exact variance = powerSum / FFT_SIZE!
         val norm = (1.0 / sqrt(2.0 * FFT_SIZE)).toFloat()
         for (i in 0 until FFT_SIZE) {
             real[i] *= norm
         }
     }
 
+    private fun inverseFftLargeInPlace(re: FloatArray, im: FloatArray, n: Int) {
+        val log2N = Integer.numberOfTrailingZeros(n)
+        for (i in 0 until n) {
+            val j = Integer.reverse(i) ushr (32 - log2N)
+            if (i < j) {
+                val tr = re[i]
+                re[i] = re[j]
+                re[j] = tr
+                val ti = im[i]
+                im[i] = im[j]
+                im[j] = ti
+            }
+        }
+
+        var halfSize = 1
+        while (halfSize < n) {
+            val fullSize = halfSize shl 1
+            val angleStep = (2.0 * PI) / fullSize
+            val wStepRe = cos(angleStep)
+            val wStepIm = sin(angleStep)
+
+            var i = 0
+            while (i < n) {
+                var wRe = 1.0
+                var wIm = 0.0
+                for (j in 0 until halfSize) {
+                    val evenIdx = i + j
+                    val oddIdx = evenIdx + halfSize
+                    val c = wRe.toFloat()
+                    val s = wIm.toFloat()
+
+                    val oRe = re[oddIdx]
+                    val oIm = im[oddIdx]
+                    val tRe = oRe * c - oIm * s
+                    val tIm = oRe * s + oIm * c
+
+                    re[oddIdx] = re[evenIdx] - tRe
+                    im[oddIdx] = im[evenIdx] - tIm
+                    re[evenIdx] += tRe
+                    im[evenIdx] += tIm
+
+                    val nextRe = wRe * wStepRe - wIm * wStepIm
+                    wIm = wRe * wStepIm + wIm * wStepRe
+                    wRe = nextRe
+                }
+                i += fullSize
+            }
+            halfSize = fullSize
+        }
+
+        val norm = (1.0 / sqrt(2.0 * n)).toFloat()
+        for (i in 0 until n) {
+            re[i] *= norm
+        }
+    }
+
     private fun nextUniform(): Double {
+        rngState += 0x5E3779B97F4A7C15L
         var z = rngState
-        z = z xor (z shl 13)
-        z = z xor (z ushr 7)
-        z = z xor (z shl 17)
-        rngState = z
-        // Map top 53 bits to (0, 1)
+        z = (z xor (z ushr 30)) * (-4658895280553007687L)
+        z = (z xor (z ushr 27)) * (-7723592293110705685L)
+        z = z xor (z ushr 31)
         return ((z ushr 11) + 0.5) * (1.0 / 9007199254740992.0)
     }
 
@@ -296,7 +375,6 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
     }
 
     private fun softLimit(x: Float): Float {
-        // Linear up to 0.75, smooth tanh knee above 0.75 to avoid hard digital clipping
         val absX = if (x < 0f) -x else x
         if (absX <= 0.75f) return x
         val excess = (absX - 0.75f) / 0.24f
