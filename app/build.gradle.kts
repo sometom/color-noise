@@ -34,14 +34,19 @@ android {
 
   buildTypes {
     release {
-      isCrunchPngs = false
-      isMinifyEnabled = false
+      isCrunchPngs = true
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      isCrunchPngs = true
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -53,7 +58,18 @@ android {
   }
   buildFeatures {
     compose = false
-    buildConfig = true
+    buildConfig = false
+  }
+  packaging {
+    resources {
+      excludes += setOf(
+        "kotlin/**",
+        "META-INF/*.kotlin_module",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "DebugProbesKt.bin"
+      )
+    }
   }
   dependenciesInfo {
     includeInApk = false

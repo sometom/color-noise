@@ -45,7 +45,7 @@ class SpectralNoiseEngineTest {
                 }
             }
             val rms = sqrt(sumSq / ((numHops - 2) * SpectralNoiseEngine.HOP_SIZE))
-            assertTrue("Expected RMS near 0.21 at alpha=$alpha, got $rms", rms in 0.16..0.28)
+            assertTrue("Expected RMS near 0.2625 at alpha=$alpha, got $rms", rms in 0.20..0.33)
         }
     }
 

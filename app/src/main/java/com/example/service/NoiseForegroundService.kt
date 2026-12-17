@@ -68,10 +68,11 @@ class NoiseForegroundService : Service() {
         createNotificationChannel()
         currentAlpha = 2.0f
 
-        player = HybridNoisePlayer { playing, staticLoop, _ ->
+        player = HybridNoisePlayer { playing, staticLoop, boost ->
             if (!isKilling) {
                 isPlaying = playing
                 isStaticLoop = staticLoop
+                isBoostEnabled = boost
                 refreshMediaAndNotification()
             }
         }
@@ -414,12 +415,12 @@ class NoiseForegroundService : Service() {
         val intent = Intent(this, NoiseForegroundService::class.java).apply {
             action = actionName
         }
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && actionName != ACTION_KILL) {
+            PendingIntent.getForegroundService(this, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(this, requestCode, intent, flags)
+        }
     }
 
     private fun createNotificationChannel() {
