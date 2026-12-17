@@ -14,20 +14,19 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Hybrid battery-optimized audio engine (Mode A):
  * 1. Streams low-latency Overlap-Add frames immediately while alpha is being tuned.
- * 2. After 1.5s of idle tuning, generates a 20.48-second (~960 KB) seamless circular OLA buffer
+ * 2. After 1.5s of idle tuning, generates a 20.00-second (~937.5 KB) seamless continuous IFFT buffer
  *    and switches to AudioTrack.MODE_STATIC infinite hardware looping so the CPU thread stops
  *    completely while the phone is locked.
- * 3. Attaches an always-on 1.5x (+352 mB) LoudnessEnhancer to the active AudioTrack session.
+ * 3. Supports instant toggling of 125% extra loudness (+194 mB) via LoudnessEnhancer.
  */
 class HybridNoisePlayer(
     private val onStateChanged: (isPlaying: Boolean, isStaticLoop: Boolean, boostActive: Boolean) -> Unit
 ) {
 
     companion object {
-        // 20 * log10(1.5) = 3.5218 dB = 352 millibels (1.5x linear amplitude ceiling boost)
-        private const val BOOST_TARGET_GAIN_MB = 352
+        // 20 * log10(1.25) = 1.9382 dB = 194 millibels (125% linear amplitude boost)
+        private const val BOOST_TARGET_GAIN_MB = 194
         private const val STATIC_HANDOFF_DELAY_MS = 1_500L
-        private const val FALLBACK_LARGE_CHUNK_HOPS = 18 // ~1.54s per write if MODE_STATIC unsupported
     }
 
     private val engine = SpectralNoiseEngine()
@@ -42,6 +41,7 @@ class HybridNoisePlayer(
     private var streamTrack: AudioTrack? = null
     private var staticTrack: AudioTrack? = null
     private var activeEnhancer: LoudnessEnhancer? = null
+    private var activeSessionId: Int? = null
     private var streamThread: Thread? = null
     private var staticWorkerThread: Thread? = null
 
@@ -50,6 +50,9 @@ class HybridNoisePlayer(
 
     @Volatile
     private var staticLoopActive = false
+
+    @Volatile
+    private var boostEnabled = false
 
     @Volatile
     private var boostActive = false
@@ -78,11 +81,41 @@ class HybridNoisePlayer(
         mainHandler.removeCallbacks(handoffRunnable)
 
         if (!wasPlaying || staticLoopActive || streamTrack == null) {
-            // Switch into responsive real-time streaming while tuning
             switchToStreamingMode()
         }
 
         mainHandler.postDelayed(handoffRunnable, STATIC_HANDOFF_DELAY_MS)
+        notifyListener()
+    }
+
+    fun setBoostEnabled(enabled: Boolean) {
+        boostEnabled = enabled
+        var toRelease: LoudnessEnhancer? = null
+        synchronized(lock) {
+            if (enabled) {
+                val existing = activeEnhancer
+                if (existing != null) {
+                    val applied = runCatching {
+                        existing.setTargetGain(BOOST_TARGET_GAIN_MB)
+                        existing.enabled = true
+                    }.isSuccess
+                    boostActive = applied
+                } else {
+                    val sid = activeSessionId
+                    val created = if (sid != null) attachLoudnessBoost(sid) else null
+                    activeEnhancer = created
+                    boostActive = created != null
+                }
+            } else {
+                toRelease = activeEnhancer
+                activeEnhancer = null
+                boostActive = false
+            }
+        }
+        runCatching {
+            toRelease?.enabled = false
+            toRelease?.release()
+        }
         notifyListener()
     }
 
@@ -103,6 +136,7 @@ class HybridNoisePlayer(
 
     fun isPlaying(): Boolean = playing.get()
     fun isStaticLoopActive(): Boolean = staticLoopActive
+    fun isBoostEnabled(): Boolean = boostEnabled
     fun isBoostActive(): Boolean = boostActive
 
     private fun switchToStreamingMode() {
@@ -116,7 +150,6 @@ class HybridNoisePlayer(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(SpectralNoiseEngine.HOP_SIZE * 2)
 
-        // 2 hops (~680 ms) streaming buffer balances snappy tuning with low CPU wakeups
         val streamBufBytes = maxOf(minBufBytes, SpectralNoiseEngine.HOP_SIZE * 2 * 2)
         val track = buildAudioTrack(
             mode = AudioTrack.MODE_STREAM,
@@ -128,11 +161,12 @@ class HybridNoisePlayer(
             return
         }
 
-        val enhancer = attachLoudnessBoost(track.audioSessionId)
+        val enhancer = if (boostEnabled) attachLoudnessBoost(track.audioSessionId) else null
         synchronized(lock) {
             streamTrack = track
+            activeSessionId = track.audioSessionId
             activeEnhancer = enhancer
-            boostActive = enhancer != null
+            boostActive = boostEnabled && enhancer != null
         }
 
         track.play()
@@ -194,7 +228,7 @@ class HybridNoisePlayer(
                 return@Thread
             }
 
-            val newEnhancer = attachLoudnessBoost(candidateTrack.audioSessionId)
+            val newEnhancer = if (boostEnabled) attachLoudnessBoost(candidateTrack.audioSessionId) else null
 
             synchronized(lock) {
                 if (released.get() || !playing.get() || generationId != genSnapshot) {
@@ -203,7 +237,6 @@ class HybridNoisePlayer(
                     return@Thread
                 }
 
-                // Swap cleanly: start static loop first, then tear down streaming track & thread
                 candidateTrack.play()
                 val oldStream = streamTrack
                 val oldEnhancer = activeEnhancer
@@ -211,14 +244,18 @@ class HybridNoisePlayer(
                 streamShouldRun = false
                 streamTrack = null
                 staticTrack = candidateTrack
+                activeSessionId = candidateTrack.audioSessionId
                 activeEnhancer = newEnhancer
                 staticLoopActive = true
-                boostActive = newEnhancer != null
+                boostActive = boostEnabled && newEnhancer != null
 
                 runCatching { oldStream?.pause() }
                 runCatching { oldStream?.flush() }
                 runCatching { oldStream?.release() }
-                runCatching { oldEnhancer?.release() }
+                runCatching {
+                    oldEnhancer?.enabled = false
+                    oldEnhancer?.release()
+                }
             }
 
             notifyListener()
@@ -275,6 +312,7 @@ class HybridNoisePlayer(
             streamTrack = null
             oldStatic = staticTrack
             staticTrack = null
+            activeSessionId = null
             oldEnhancer = activeEnhancer
             activeEnhancer = null
             staticLoopActive = false
@@ -287,7 +325,10 @@ class HybridNoisePlayer(
         runCatching { oldStatic?.pause() }
         runCatching { oldStatic?.stop() }
         runCatching { oldStatic?.release() }
-        runCatching { oldEnhancer?.release() }
+        runCatching {
+            oldEnhancer?.enabled = false
+            oldEnhancer?.release()
+        }
         runCatching { oldThread?.join(200) }
     }
 
