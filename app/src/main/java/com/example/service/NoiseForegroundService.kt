@@ -37,14 +37,11 @@ class NoiseForegroundService : Service() {
         const val NOTIFICATION_ID = 1001
 
         const val ACTION_START = "com.example.action.START"
-        const val ACTION_STEP_ALPHA = "com.example.action.STEP_ALPHA"
         const val ACTION_STEP_MINUS = "com.example.action.STEP_MINUS"
         const val ACTION_STEP_PLUS = "com.example.action.STEP_PLUS"
         const val ACTION_TOGGLE_PLAY = "com.example.action.TOGGLE_PLAY"
         const val ACTION_TOGGLE_BOOST = "com.example.action.TOGGLE_BOOST"
         const val ACTION_KILL = "com.example.action.KILL"
-
-        const val EXTRA_DELTA = "extra_delta"
 
         fun startIntent(context: Context): Intent =
             Intent(context, NoiseForegroundService::class.java).apply { action = ACTION_START }
@@ -124,12 +121,6 @@ class NoiseForegroundService : Service() {
 
             ACTION_STEP_MINUS -> stepAlpha(-0.5f)
             ACTION_STEP_PLUS -> stepAlpha(+0.5f)
-
-            ACTION_STEP_ALPHA -> {
-                val delta = intent.getFloatExtra(EXTRA_DELTA, 0f)
-                stepAlpha(delta)
-            }
-
             ACTION_TOGGLE_BOOST -> toggleBoost()
 
             ACTION_TOGGLE_PLAY -> setPlayingState(!isPlaying)

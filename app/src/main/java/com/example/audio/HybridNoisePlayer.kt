@@ -108,10 +108,6 @@ class HybridNoisePlayer(
         pause()
     }
 
-    fun isPlaying(): Boolean = playing.get()
-    fun isStaticLoopActive(): Boolean = staticLoopActive
-    fun isBoostEnabled(): Boolean = boostEnabled
-
     private fun currentGain(): Float = if (boostEnabled) BOOST_VOLUME else NORMAL_VOLUME
 
     private fun switchToStreamingMode() {
