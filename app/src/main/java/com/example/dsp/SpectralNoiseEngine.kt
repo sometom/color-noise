@@ -42,7 +42,7 @@ class SpectralNoiseEngine(seed: Long = System.nanoTime()) {
         private const val DC_ROLLOFF_HZ = 12.0
         private const val OU_KNEE_HZ = 35.0
         private const val REF_FREQ_HZ = 1000.0
-        private const val TARGET_RMS = 0.2625f // 1.25x of 0.21f; normal playback scales by 0.80f, 125% boost uses 1.00f
+        private const val TARGET_RMS = 0.21f
 
         fun clampAlpha(alpha: Float): Float = alpha.coerceIn(MIN_ALPHA, MAX_ALPHA)
 

@@ -16,16 +16,12 @@ import java.util.concurrent.atomic.AtomicReference
  * 2. After 1.5s of idle tuning, generates a 20.00-second (~937.5 KB) seamless continuous IFFT buffer
  *    and switches to AudioTrack.MODE_STATIC infinite hardware looping so the CPU thread stops
  *    completely while the phone is locked.
- * 3. Implements deterministic 125% boost via AudioTrack gain (0.80f normal vs 1.00f boosted on
- *    0.2625f RMS PCM) so it works identically on every Android device, frequency band, and mode.
  */
 class HybridNoisePlayer(
-    private val onStateChanged: (isPlaying: Boolean, isStaticLoop: Boolean, boostActive: Boolean) -> Unit
+    private val onStateChanged: (isPlaying: Boolean, isStaticLoop: Boolean) -> Unit
 ) {
 
     companion object {
-        private const val NORMAL_VOLUME = 0.80f // 0.80 * 0.2625 = 0.210 RMS
-        private const val BOOST_VOLUME = 1.00f  // 1.00 * 0.2625 = 0.2625 RMS (exact 125%)
         private const val STATIC_HANDOFF_DELAY_MS = 1_500L
     }
 
@@ -48,9 +44,6 @@ class HybridNoisePlayer(
 
     @Volatile
     private var staticLoopActive = false
-
-    @Volatile
-    private var boostEnabled = false
 
     private val handoffRunnable = Runnable {
         if (!released.get() && playing.get()) {
@@ -83,16 +76,6 @@ class HybridNoisePlayer(
         notifyListener()
     }
 
-    fun setBoostEnabled(enabled: Boolean) {
-        boostEnabled = enabled
-        val gain = currentGain()
-        synchronized(lock) {
-            runCatching { streamTrack?.setVolume(gain) }
-            runCatching { staticTrack?.setVolume(gain) }
-        }
-        notifyListener()
-    }
-
     fun pause() {
         mainHandler.removeCallbacks(handoffRunnable)
         playing.set(false)
@@ -107,8 +90,6 @@ class HybridNoisePlayer(
         released.set(true)
         pause()
     }
-
-    private fun currentGain(): Float = if (boostEnabled) BOOST_VOLUME else NORMAL_VOLUME
 
     private fun switchToStreamingMode() {
         stopAllTracks()
@@ -132,7 +113,6 @@ class HybridNoisePlayer(
             return
         }
 
-        track.setVolume(currentGain())
         synchronized(lock) {
             streamTrack = track
         }
@@ -195,8 +175,6 @@ class HybridNoisePlayer(
                 candidateTrack.release()
                 return@Thread
             }
-
-            candidateTrack.setVolume(currentGain())
 
             synchronized(lock) {
                 if (released.get() || !playing.get() || generationId != genSnapshot) {
@@ -275,7 +253,7 @@ class HybridNoisePlayer(
 
     private fun notifyListener() {
         mainHandler.post {
-            onStateChanged(playing.get(), staticLoopActive, boostEnabled)
+            onStateChanged(playing.get(), staticLoopActive)
         }
     }
 }

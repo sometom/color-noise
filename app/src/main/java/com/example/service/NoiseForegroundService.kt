@@ -40,7 +40,6 @@ class NoiseForegroundService : Service() {
         const val ACTION_STEP_MINUS = "com.example.action.STEP_MINUS"
         const val ACTION_STEP_PLUS = "com.example.action.STEP_PLUS"
         const val ACTION_TOGGLE_PLAY = "com.example.action.TOGGLE_PLAY"
-        const val ACTION_TOGGLE_BOOST = "com.example.action.TOGGLE_BOOST"
         const val ACTION_KILL = "com.example.action.KILL"
 
         fun startIntent(context: Context): Intent =
@@ -55,7 +54,6 @@ class NoiseForegroundService : Service() {
     private var currentAlpha = 2.0f
     private var isPlaying = false
     private var isStaticLoop = false
-    private var isBoostEnabled = false
     private var foregroundStarted = false
     private var isKilling = false
 
@@ -65,11 +63,10 @@ class NoiseForegroundService : Service() {
         createNotificationChannel()
         currentAlpha = 2.0f
 
-        player = HybridNoisePlayer { playing, staticLoop, boost ->
+        player = HybridNoisePlayer { playing, staticLoop ->
             if (!isKilling) {
                 isPlaying = playing
                 isStaticLoop = staticLoop
-                isBoostEnabled = boost
                 refreshMediaAndNotification()
             }
         }
@@ -103,7 +100,6 @@ class NoiseForegroundService : Service() {
                     when (action) {
                         ACTION_STEP_MINUS -> stepAlpha(-0.5f)
                         ACTION_STEP_PLUS -> stepAlpha(+0.5f)
-                        ACTION_TOGGLE_BOOST -> toggleBoost()
                         ACTION_KILL -> killEverything()
                     }
                 }
@@ -121,7 +117,6 @@ class NoiseForegroundService : Service() {
 
             ACTION_STEP_MINUS -> stepAlpha(-0.5f)
             ACTION_STEP_PLUS -> stepAlpha(+0.5f)
-            ACTION_TOGGLE_BOOST -> toggleBoost()
 
             ACTION_TOGGLE_PLAY -> setPlayingState(!isPlaying)
 
@@ -165,13 +160,6 @@ class NoiseForegroundService : Service() {
         if (isPlaying) {
             player.startOrUpdate(currentAlpha, shouldPlay = true)
         }
-        ensureForegroundOrUpdate()
-    }
-
-    private fun toggleBoost() {
-        if (isKilling) return
-        isBoostEnabled = !isBoostEnabled
-        player.setBoostEnabled(isBoostEnabled)
         ensureForegroundOrUpdate()
     }
 
@@ -242,13 +230,10 @@ class NoiseForegroundService : Service() {
         return "α = $formattedAlpha • $colorLabel"
     }
 
-    private fun formattedSubtitle(): String {
-        val base = when {
-            !isPlaying -> "Paused"
-            isStaticLoop -> "Playing • 20s Loop"
-            else -> "Playing • Live"
-        }
-        return if (isBoostEnabled) "$base • 125% Boost" else base
+    private fun formattedSubtitle(): String = when {
+        !isPlaying -> "Paused"
+        isStaticLoop -> "Playing • 20s Loop"
+        else -> "Playing • Live"
     }
 
     private fun updateMediaSessionState() {
@@ -266,8 +251,6 @@ class NoiseForegroundService : Service() {
         mediaSession.setMetadata(metadata)
 
         val stateCode = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-        val boostIcon = if (isBoostEnabled) R.drawable.ic_boost_on else R.drawable.ic_boost_off
-        val boostLabel = if (isBoostEnabled) "125% Boost ON" else "Boost OFF"
 
         val playbackState = PlaybackState.Builder()
             .setState(stateCode, 0L, if (isPlaying) 1.0f else 0f)
@@ -288,13 +271,6 @@ class NoiseForegroundService : Service() {
                     ACTION_STEP_PLUS,
                     getString(R.string.notif_btn_plus),
                     R.drawable.ic_step_plus
-                ).build()
-            )
-            .addCustomAction(
-                PlaybackState.CustomAction.Builder(
-                    ACTION_TOGGLE_BOOST,
-                    boostLabel,
-                    boostIcon
                 ).build()
             )
             .addCustomAction(
@@ -333,15 +309,6 @@ class NoiseForegroundService : Service() {
             serviceActionPendingIntent(ACTION_STEP_PLUS, 201)
         ).build()
 
-        val boostAction = Notification.Action.Builder(
-            Icon.createWithResource(
-                this,
-                if (isBoostEnabled) R.drawable.ic_boost_on else R.drawable.ic_boost_off
-            ),
-            if (isBoostEnabled) "125% ON" else "Boost OFF",
-            serviceActionPendingIntent(ACTION_TOGGLE_BOOST, 204)
-        ).build()
-
         val killAction = Notification.Action.Builder(
             Icon.createWithResource(this, R.drawable.ic_close_x),
             "Close",
@@ -371,7 +338,6 @@ class NoiseForegroundService : Service() {
             .addAction(minusAction)
             .addAction(playPauseAction)
             .addAction(plusAction)
-            .addAction(boostAction)
             .addAction(killAction)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
