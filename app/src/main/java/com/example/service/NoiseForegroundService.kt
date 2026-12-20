@@ -25,6 +25,7 @@ import android.os.Looper
 import android.os.Process
 import com.example.R
 import com.example.audio.HybridNoisePlayer
+import com.example.audio.PlaybackMode
 import com.example.dsp.SpectralNoiseEngine
 import java.util.Locale
 import kotlin.math.abs
@@ -53,7 +54,8 @@ class NoiseForegroundService : Service() {
 
     private var currentAlpha = 2.0f
     private var isPlaying = false
-    private var isStaticLoop = false
+    private var playbackMode = PlaybackMode.PAUSED
+    private var statusNote: String? = null
     private var foregroundStarted = false
     private var isKilling = false
 
@@ -63,10 +65,11 @@ class NoiseForegroundService : Service() {
         createNotificationChannel()
         currentAlpha = 2.0f
 
-        player = HybridNoisePlayer { playing, staticLoop ->
+        player = HybridNoisePlayer { playing, mode, errorNote ->
             if (!isKilling) {
                 isPlaying = playing
-                isStaticLoop = staticLoop
+                playbackMode = mode
+                statusNote = errorNote
                 refreshMediaAndNotification()
             }
         }
@@ -144,10 +147,13 @@ class NoiseForegroundService : Service() {
 
     private fun setPlayingState(play: Boolean) {
         if (isKilling) return
+        statusNote = null
         isPlaying = play
         if (play) {
+            playbackMode = PlaybackMode.LIVE
             player.startOrUpdate(currentAlpha, shouldPlay = true)
         } else {
+            playbackMode = PlaybackMode.PAUSED
             player.pause()
         }
         ensureForegroundOrUpdate()
@@ -231,8 +237,12 @@ class NoiseForegroundService : Service() {
     }
 
     private fun formattedSubtitle(): String = when {
-        !isPlaying -> "Paused"
-        isStaticLoop -> "Playing • 20s Loop"
+        !isPlaying || playbackMode == PlaybackMode.PAUSED -> {
+            val note = statusNote
+            if (note != null) "Paused • $note" else "Paused"
+        }
+        playbackMode == PlaybackMode.STATIC_LOOP -> "Playing • 20s Loop"
+        playbackMode == PlaybackMode.BUFFERED_LOOP -> "Playing • 20s Buffer"
         else -> "Playing • Live"
     }
 
